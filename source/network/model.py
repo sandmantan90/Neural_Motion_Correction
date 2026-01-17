@@ -858,7 +858,7 @@ class Trainer:
 
         intensities = Intensities(self.config, learnable=False, init=init)
         renderer = Renderer(self.config, self.sdf_network, intensities,
-                            offset=90+gantry_offset)
+                            offset=gantry_offset)
 
         for itr in range(5000):
             optimizer.zero_grad()

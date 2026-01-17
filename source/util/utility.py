@@ -163,10 +163,23 @@ def _render_frame_worker(args):
             ax.axis('off')
             continue
         vmin, vmax = color_ranges.get(name, (None, None))
-        im = ax.imshow(data, cmap=cmap, vmin=vmin, vmax=vmax)
-        ax.set_title(f'{title}\nAngle: {theta:.1f}°',
-                     fontsize=14, fontweight='bold')
-        ax.axis('off')
+        im = ax.imshow(data, cmap=cmap, vmin=vmin, vmax=vmax, aspect='auto')
+
+        # Customize title and labels based on panel type
+        if name in ['gt', 'pred', 'diff']:
+            # For sinograms, show frame index instead of angle
+            if theta == int(theta):
+                title_text = f'{title}\nFrame: {int(theta)}'
+            else:
+                title_text = f'{title}\nAngle: {theta:.1f}°'
+            ax.set_title(title_text, fontsize=14, fontweight='bold')
+            ax.set_xlabel('Projection Angle')
+            ax.set_ylabel('Detector Position')
+        else:
+            ax.set_title(f'{title}\nAngle: {theta:.1f}°',
+                         fontsize=14, fontweight='bold')
+            ax.axis('off')
+
         if show_cb:
             plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
 
@@ -396,6 +409,70 @@ class MultiMovieComparisonProvider(DataProvider):
         return configs
 
 
+class SinogramComparisonProvider(DataProvider):
+    """Provides 2D sinogram comparison: GT, Predicted, and Difference."""
+
+    def __init__(self, gt_sinogram, sdf_network, intensities, all_thetas, gantry_offset):
+        from source.network.model import get_sinogram
+
+        # Generate predicted sinogram
+        with torch.no_grad():
+            config = sdf_network.config if hasattr(
+                sdf_network, 'config') else intensities.config
+            pred_sinogram = get_sinogram(
+                config, sdf_network, intensities, all_thetas, gantry_offset)
+
+        # Convert to numpy
+        if torch.is_tensor(gt_sinogram):
+            gt_sinogram = gt_sinogram.detach().cpu().numpy()
+        if torch.is_tensor(pred_sinogram):
+            pred_sinogram = pred_sinogram.detach().cpu().numpy()
+
+        if gt_sinogram.shape != pred_sinogram.shape:
+            raise ValueError(
+                f"Shape mismatch: GT {gt_sinogram.shape} vs Pred {pred_sinogram.shape}")
+
+        self.gt_sinogram = gt_sinogram
+        self.pred_sinogram = pred_sinogram
+        self.difference = np.abs(gt_sinogram - pred_sinogram)
+
+    def get_frame(self, theta: float) -> Dict[str, np.ndarray]:
+        return {
+            'gt': self.gt_sinogram,
+            'pred': self.pred_sinogram,
+            'diff': self.difference
+        }
+
+    def get_panel_configs(self) -> List[PanelConfig]:
+        # Compute color ranges
+        vmin = min(np.percentile(self.gt_sinogram, 1),
+                   np.percentile(self.pred_sinogram, 1))
+        vmax = max(np.percentile(self.gt_sinogram, 99),
+                   np.percentile(self.pred_sinogram, 99))
+        diff_vmax = np.percentile(self.difference, 99)
+
+        return [
+            PanelConfig(
+                name='gt',
+                title='Ground Truth\nSinogram',
+                color_range=ColorRange(vmin, vmax, 'gray'),
+                show_colorbar=True
+            ),
+            PanelConfig(
+                name='pred',
+                title='Predicted\nSinogram',
+                color_range=ColorRange(vmin, vmax, 'gray'),
+                show_colorbar=True
+            ),
+            PanelConfig(
+                name='diff',
+                title='Absolute\nDifference',
+                color_range=ColorRange(0, diff_vmax, 'hot'),
+                show_colorbar=True
+            )
+        ]
+
+
 class MovieBuilder:
     """Orchestrates movie creation with parallel rendering."""
 
@@ -546,6 +623,27 @@ def create_final_comparison(fbp: np.ndarray, nct: np.ndarray, gt: np.ndarray,
         .with_fps(fps)\
         .with_figsize(7, 7)\
         .build(thetas, output_file)
+
+
+def create_sinogram_comparison(gt_sinogram, sdf_network, intensities, all_thetas,
+                               gantry_offset, filename):
+    """
+    Create side-by-side comparison visualization of GT sinogram vs Predicted sinogram.
+
+    Args:
+        gt_sinogram: Ground truth sinogram (tensor or array)
+        sdf_network: Trained SDF network
+        intensities: Intensities object
+        all_thetas: Array of projection angles
+        gantry_offset: Gantry rotation offset
+        filename: Output filename prefix
+    """
+    provider = SinogramComparisonProvider(
+        gt_sinogram, sdf_network, intensities, all_thetas, gantry_offset)
+
+    MovieBuilder(provider)\
+        .with_figsize(6, 6)\
+        .build(np.array([0.0]), f"{filename}_sinogram_comparison.png")
 
 
 # =============================================================================
